@@ -6,3 +6,6 @@ chromadb
 numpy
 tzdata
 ipykernel
+transformers
+torch
+pillow

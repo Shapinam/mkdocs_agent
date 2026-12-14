@@ -9,7 +9,7 @@
 
 To add a page to the navigation in MkDocs, you need to configure the `nav` section in your `mkdocs.yml` file. Here's how:
 
-1. Define the navigation structure using a YAML list. Each entry consists of a title (optional) followed by the file path (relative to the `docs_dir`).
+1. Define the navigation structure using a list of entries. Each entry consists of a title (optional) followed by a file path (relative to the `docs_dir`).
 
 2. Example configuration:
 ```yaml
@@ -23,13 +23,18 @@ nav:
     - Release Notes: release-notes.md
 ```
 
-- Top-level items (like "Home", "User Guide", "About") are directly linked in the navigation.
-- Sub-sections (like "Writing your docs" under "User Guide") are nested under their parent section.
-- Titles override the file name if defined in the `nav` list.
+- The top-level items (e.g., "Home", "User Guide", "About") appear in the global navigation menu.
+- Sub-sections can contain multiple pages, and you can nest sections as needed.
+- If a title is defined in the navigation, it overrides any title defined in the Markdown file itself.
 
-If no title is specified, the title is inferred from the file name or the content of the Markdown file.
+3. Paths must be relative to the `docs_dir` (default is `docs`). For example, if your files are in `docs/index.md`, the path should be `index.md`.
 
-Note: Sections can only contain child pages or sub-sections; they cannot have a page assigned directly. The navigation structure must be relative to the `docs_dir` (default is `docs`).
+4. To override the title of a page, specify it before the file path:
+```yaml
+- Home: index.md
+```
+
+This ensures the page is included in the navigation and properly labeled.
 
 Source: writing-your-docs.md
 
@@ -40,7 +45,7 @@ Source: writing-your-docs.md
 
 **Final answer:**
 
-It is Monday 14 December 2026, 03:58:38 (UTC+0200).
+It is Monday 14 December 2026, 05:35:55 (UTC+0200).
 
 ## Both tools: Give me the copyright line for my mkdocs.yml with the current year.
 
@@ -71,9 +76,9 @@ Hello! 😊
 I can help you with questions about MkDocs, such as:  
 - How to install or configure MkDocs  
 - Creating or customizing documentation sites  
-- Using themes, plugins, or customizing the site structure  
+- Using themes, plugins, or customizing the site  
 - Troubleshooting common issues  
-- Writing or formatting content in Markdown  
+- Writing or formatting content for your docs  
 
 I also know the current date and time.  
 
@@ -86,7 +91,7 @@ What would you like to know? 📚✨
 
 **Final answer:**
 
-MkDocs does not support connecting to a MySQL database. It is a static site generator and does not have built-in functionality to interact with databases like MySQL. The provided documentation does not cover database connectivity for MkDocs.
+The MkDocs user guide does not cover connecting MkDocs to a MySQL database. MkDocs is a static site generator and does not have built-in functionality to connect to or interact with a MySQL database. It generates static HTML files from Markdown content and does not support database integration.
 
 Source: deploying-your-docs.md
 

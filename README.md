@@ -24,6 +24,7 @@ On top of the usual tool-calling loop, I added a **supervisor** that routes ever
 - [Deliverable 6: The agent](#deliverable-6-the-agent)
 - [Deliverable 7: Agent traces](#deliverable-7-agent-traces)
 - [Known limitations](#known-limitations)
+- [Bonus 1: Multimodal search with CLIP](#bonus-1-multimodal-search-with-clip)
 
 ---
 
@@ -31,7 +32,7 @@ On top of the usual tool-calling loop, I added a **supervisor** that routes ever
 
 ```
 mkdocs-agent/
-├── mkdocs_agent.ipynb                  # all code: setup → chunking → cleaning → embeddings → Chroma → agent → traces
+├── mkdocs_agent.ipynb                  # all code: setup → chunking → cleaning → embeddings → Chroma → agent → traces → bonus 1 (CLIP)
 ├── agent_graph.png                     # the agent's graph (drawn by LangGraph)
 ├── traces.md                           # final agent traces (supervisor routing)
 ├── traces_v1_first_prompt.md           # earlier versions, kept to show how the agent was improved
@@ -69,7 +70,7 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Then open `mkdocs_agent.ipynb`, select the `.venv` kernel and run all cells. The first cell checks the setup: the Python path, the pulled models, a test answer, the embedding size (768), timezone support, and the 9 user-guide pages.
+Then open `mkdocs_agent.ipynb`, select the `.venv` kernel and run all cells. Section 9 (bonus 1) downloads the CLIP model from Hugging Face (about 600 MB) the first time. The first cell checks the setup: the Python path, the pulled models, a test answer, the embedding size (768), timezone support, and the 9 user-guide pages.
 
 | Component | Choice |
 |---|---|
@@ -346,3 +347,76 @@ v6 also adds a sixth test case, an off-topic question, which is rejected.
 - **"Not covered" answers can use the model's own knowledge.** For the MySQL question, the search ran, but the answer says "MkDocs does not support…" rather than strictly "the user guide doesn't cover it".
 - **Small model:** a larger model such as `qwen3:14b` would likely follow the answer rules more closely, but it doesn't fit on a 4 GB GPU.
 - **Retrieval trade-off:** the "(mkdocs.yml settings)" header fixed the `copyright` question, but it pushed some third-place results to less relevant chunks (for example, the `strict` question's 3rd result).
+
+---
+
+## Bonus 1: Multimodal search with CLIP
+
+The agent's search tool also finds **screenshots** from `mkdocs/docs/img/` and attaches the best match to its results, but only when one really fits the question. The code is in section 9 of the notebook.
+
+### Model and storage
+
+- **Model:** CLIP (`openai/clip-vit-base-patch32`), loaded with Hugging Face `transformers`. CLIP has an image encoder and a text encoder trained to place a picture and a sentence describing it close together in the **same** 512-dimensional space, so a text question can find an image.
+- **Storage:** a second collection, `mkdocs_images`, in the same Chroma database (`chroma_db/`), using cosine distance. CLIP vectors (512) and nomic text vectors (768) come from different models and can't be compared, so the images need their own collection. The text search is unchanged.
+- **Why not CLIP for the text chunks too:** CLIP's text encoder reads at most 77 tokens, while the chunks average about 200.
+- **Note:** I first tried `sentence-transformers`, but Windows Smart App Control blocked a scikit-learn DLL it imports, so I load CLIP directly with `transformers`.
+
+### Images and captions
+
+The 10 PNG screenshots are indexed. `plugin-events.svg` is skipped, because CLIP needs raster images. Each screenshot's caption is its alt text from the docs pages that use it, for example `![Add Python to PATH](../img/win-py-install.png)`. Generic alt texts like "Screenshot" are skipped, and the file name is used instead.
+
+| Image | Caption | Used on |
+|---|---|---|
+| `color_mode_toggle_menu.png` | color mode toggle menu | user-guide/choosing-your-theme.md |
+| `initial-layout.png` | The initial MkDocs layout | getting-started.md |
+| `mkdocs_theme_dark_mode.png` | MkDocs theme in dark mode | user-guide/choosing-your-theme.md |
+| `mkdocs_theme_light_mode.png` | MkDocs theme in light mode | user-guide/choosing-your-theme.md |
+| `multipage.png` | multipage | getting-started.md |
+| `readthedocs.png` | ReadTheDocs | getting-started.md, user-guide/choosing-your-theme.md |
+| `screenshot.png` | The MkDocs live server | getting-started.md, user-guide/writing-your-docs.md |
+| `search.png` | search | getting-started.md |
+| `site-name.png` | The site_name setting | getting-started.md |
+| `win-py-install.png` | Add Python to PATH | user-guide/installation.md |
+
+### Choosing what to store: image only, caption only, or fused
+
+I tested 9 questions: 6 that have a matching screenshot, and 3 text-only questions (copyright, build warnings, MySQL) that should get **no** image. Queries are written caption-style (`a screenshot of: <question>`). This alone raised image-only accuracy from 3/6 to 4/6, because CLIP was trained on captions, not questions.
+
+| Stored vector | Correct | Lowest correct score | Highest no-image score | Threshold possible? |
+|---|---|---|---|---|
+| Image only | 4/6 | 0.282 | 0.318 | No: the ranges overlap |
+| Caption only (CLIP text) | 6/6 | 0.882 | 0.852 | Yes, gap 0.030 |
+| **Image + caption, fused** | **6/6** | **0.744** | **0.710** | **Yes, gap 0.034** |
+
+**Image only fails** because the screenshots look alike (white documentation pages with a sidebar: readthedocs was confused with the light theme), and CLIP can barely read text inside images.
+
+**Fused** stores each screenshot as the normalized sum of its image vector and its caption vector, so a match must both *look* right and be *described* right. I chose it over caption-only because it still uses the picture itself, which is the point of a multimodal embedding, and it has the larger gap.
+
+**Threshold: 0.725**, halfway between the highest no-image score (0.710) and the lowest correct match (0.744). With it, all 9 test questions are correct: 6 get the right screenshot and 3 get none.
+
+### Connection to the agent
+
+`search_mkdocs_docs` returns the 3 text chunks as before. If a screenshot passes the threshold, it appends:
+
+```
+Related screenshot: docs/img/win-py-install.png (shows: Add Python to PATH; used on: user-guide/installation.md)
+```
+
+The chat model only reads text, so it gets the path and caption, not the picture. The executor is told to mention the screenshot. If its final answer still leaves it out, code appends the `Related screenshot:` line, the same principle as the supervisor: rules that must always hold are enforced in code.
+
+**Test with the agent:**
+
+| Question | Screenshot | Answer |
+|---|---|---|
+| What does the dark mode of the MkDocs theme look like? | `mkdocs_theme_dark_mode.png` | Describes the dark mode and the `color_mode` setting, mentions the screenshot · Source: choosing-your-theme.md |
+| How do I add Python to PATH when installing MkDocs on Windows? | `win-py-install.png` | Installation steps · Source: installation.md · screenshot line added by code |
+| How do I set the copyright line in mkdocs.yml? | none | `copyright:` example · Source: configuration.md |
+
+**A fix found during this test:** the supervisor first rejected the Python-PATH question as off-topic. I made the DOCS category say "including installing or setting up MkDocs", and added a code rule: a message that mentions "mkdocs" is never rejected.
+
+### Bonus 1 limitations
+
+- **The threshold is based on 9 questions, and the gap is small (0.034).** New questions could land on the wrong side.
+- **Image search only runs for questions the supervisor sends to DOCS or BOTH.** A question that doesn't mention MkDocs could be rejected first.
+- **The model never sees the image**, only its path and caption.
+
