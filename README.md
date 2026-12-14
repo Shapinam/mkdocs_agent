@@ -1,0 +1,329 @@
+# MkDocs Guide Agent
+
+An AI agent that helps people use [MkDocs](https://github.com/mkdocs/mkdocs), the static site generator for project documentation. It answers questions from the official MkDocs user guide using retrieval-augmented generation (RAG), and it can check the current date and time. Everything runs locally with **LangGraph** and **Ollama**.
+
+The agent has two tools:
+
+- `search_mkdocs_docs(query)`: RAG over the MkDocs user guides (`docs/user-guide/*.md`)
+- `get_time(timezone)`: the current date and time
+
+On top of the usual tool-calling loop, I added a **supervisor + guardrail** layer. It makes sure the agent really uses the tools each question needs, instead of answering from the model's memory.
+
+---
+
+## Contents
+
+- [Project structure](#project-structure)
+- [Setup](#setup)
+- [How it works](#how-it-works)
+- [Deliverable 1: Chunking method](#deliverable-1-chunking-method)
+- [Deliverable 2: Chunk cleaning](#deliverable-2-chunk-cleaning)
+- [Deliverable 3: Embedding model](#deliverable-3-embedding-model)
+- [Deliverable 4: Vector database and distance metric](#deliverable-4-vector-database-and-distance-metric)
+- [Deliverable 5: Sample questions and retrieved context](#deliverable-5-sample-questions-and-retrieved-context)
+- [Deliverable 6: The agent](#deliverable-6-the-agent)
+- [Deliverable 7: Agent traces](#deliverable-7-agent-traces)
+- [Known limitations](#known-limitations)
+
+---
+
+## Project structure
+
+```
+mkdocs-agent/
+├── mkdocs_agent.ipynb                  # all code: setup → chunking → cleaning → embeddings → Chroma → agent → traces
+├── agent_graph.png                     # the agent's graph (drawn by LangGraph)
+├── traces.md                           # final agent traces (supervisor + executor + guardrail)
+├── traces_v1_first_prompt.md           # earlier versions, kept to show how the agent was improved
+├── traces_v2_stronger_prompt.md
+├── traces_v3_decision_list.md
+├── traces_v4_supervisor_reminder.md
+├── requirements.txt
+├── .gitignore                          # excludes .venv/, mkdocs/, chroma_db/
+└── README.md
+```
+
+The MkDocs repository (the knowledge base) and the Chroma database are not committed: the notebook rebuilds both.
+
+---
+
+## Setup
+
+**Requirements:** Python 3.10+ (tested on 3.12.10), Git, and [Ollama](https://ollama.com).
+
+```bash
+# 1. Models (run once)
+ollama pull qwen3:4b-instruct     # chat model
+ollama pull nomic-embed-text      # embedding model
+
+# 2. Project
+git clone https://github.com/Shapinam/mkdocs_agent.git mkdocs-agent
+cd mkdocs-agent
+git clone --depth 1 https://github.com/mkdocs/mkdocs.git    # the knowledge base
+
+# 3. Environment
+python -m venv .venv
+.venv\Scripts\Activate.ps1        # Windows (PowerShell)
+# source .venv/bin/activate       # macOS / Linux
+pip install -r requirements.txt
+```
+
+Then open `mkdocs_agent.ipynb`, select the `.venv` kernel and run all cells. The first cell checks the setup: the Python path, the pulled models, a test answer, the embedding size (768), timezone support, and the 9 user-guide pages.
+
+| Component | Choice |
+|---|---|
+| Chat model | `qwen3:4b-instruct` via Ollama (`temperature=0`, `num_ctx=8192`, no reasoning mode) |
+| Embedding model | `nomic-embed-text` via Ollama |
+| Vector database | Chroma (cosine distance) |
+| Agent framework | LangGraph |
+
+I used the instruct model rather than the thinking model (`qwen3:4b`) because every step of this agent is simple: route, call a tool, or answer from retrieved text. Thinking would add hundreds of hidden tokens per call, and it would use up context-window space needed for the retrieved chunks.
+
+---
+
+## How it works
+
+```
+Question → Supervisor (plans which tools are needed)
+        → Executor (LLM + tools loop)
+        → Guardrail (code checks the plan was followed; runs any skipped tool)
+        → Answer
+```
+
+The RAG pipeline behind `search_mkdocs_docs`:
+
+**Load → Chunk → Clean → Embed → Store (Chroma) → Retrieve top 3 → Generate**
+
+---
+
+## Deliverable 1: Chunking method
+
+**Method: heading-based chunking with a size limit.** Each chunk is one topic, labelled with its full heading path.
+
+### Why not the lab's method
+
+I first measured the lab's method, which cuts before every `## ` heading, on the real MkDocs pages:
+
+| | Lab method (`##` only) | My method |
+|---|---|---|
+| Chunks | 36 | 111 |
+| Smallest | 20 characters (a heading with nothing under it) | 150 |
+| Largest | 13,228 characters | 1,663 |
+| Median | n/a | 791 |
+
+Chunks of 10,000+ characters are a problem for two reasons. A single vector would blend many unrelated topics, and the embedding model cuts off input after about 2,000 tokens.
+
+### Rules
+
+1. **Skip `README.md` and `cli.md`.** `README.md` is only a list of links. `cli.md` contains only a `::: mkdocs-click` plugin directive, so it has no guide text.
+2. **Split at every heading from `#` to `####`.** In these docs, each `###` is one topic. For example, every setting in `configuration.md` (`site_name`, `copyright`, …) has its own `###`.
+3. **Ignore `#` lines inside code blocks.** The YAML examples contain comments like `# Query string example` that look like Markdown headings.
+4. **Prefix every chunk with its heading path**, e.g. `[Configuration (mkdocs.yml settings) > Project information > copyright]`. Some chunk bodies never name their own topic: the `copyright` section never says "copyright". Only its heading does.
+5. **Split sections longer than 1,500 characters at blank lines, never inside a code block.** This keeps one idea per chunk. Three retrieved chunks (about 1,100 tokens) fit easily in the 8,192-token context window.
+6. **Drop pieces under 80 characters.** These are page subtitles like "A detailed guide."
+
+**Rejected alternative:** fixed-size chunks (every N characters). This cuts through sentences and YAML examples, and it ignores the structure the authors already gave the pages.
+
+The one chunk above 1,500 characters (`Configuration > Documentation layout > validation`, 1,663) is a single YAML example longer than the limit. I kept it whole rather than break the example.
+
+---
+
+## Deliverable 2: Chunk cleaning
+
+Before embedding, each chunk is stripped of markup noise, while its words and code are kept. I chose the rules by checking what these pages actually contain outside code blocks:
+
+| Noise | Example | Action | Count |
+|---|---|---|---|
+| Link definitions | `[setup-GA4]: https://support.google.com/...` | Delete the line | 94 |
+| Inline links | `[nav](configuration.md#nav)` | Keep the text: `nav` | 40 |
+| Reference links | `[theme configuration options][theme]` | Keep the text | 23 |
+| Raw HTML | `<div class="carousel">`, `<img src=...>` | Remove the tags | 17 lines |
+| Images | `![Add Python to PATH](../img/win-py-install.png)` | Keep the alt text | 3 |
+| Bold markers | `**default**: null` | Drop the `**` | 91 |
+| HTML comments, `---` rules, `{ #id }` attributes | | Remove | a few |
+| Note quote blocks | `> NOTE: ...` | Drop the `>`, keep the note | |
+
+The assignment mentions `!!! note` admonitions, but these pages contain none. Notes are written as `> NOTE:` quote blocks instead.
+
+**Deliberately kept:**
+
+- **Code blocks:** many answers are config examples, so the YAML must stay exactly as written.
+- **Inline code:** some real content looks like HTML. The docs say files are included as `` `<script>` `` tags, and the HTML rule must not delete that.
+- **Link text:** the words carry the meaning; only the URLs are noise.
+
+**Result:** 111 → 106 chunks. Five chunks were nothing but link definitions and became empty. About 9% of the text was removed as noise.
+
+**Contextual header:** chunks from `configuration.md` get "(mkdocs.yml settings)" added to their heading path, because users ask about `mkdocs.yml` while the page calls itself "Configuration". The reason for this change is in [Deliverable 5](#the-header-fix).
+
+---
+
+## Deliverable 3: Embedding model
+
+**Model: `nomic-embed-text`** (768 dimensions), run through Ollama, **with its task prefixes**.
+
+| Reason | Detail |
+|---|---|
+| Built for retrieval | Trained to match questions to passages |
+| Small and local | 274 MB; fits on my laptop's 4 GB GPU next to the 2.5 GB chat model |
+| Input length | About 2,000 tokens in Ollama; my largest chunk is about 420 tokens |
+| Consistency | Same model as the lab, so results are comparable |
+
+**Alternatives considered:** `mxbai-embed-large` (often stronger on benchmarks, but about 670 MB and slower) and `all-minilm` (fast but weaker).
+
+### Task prefixes
+
+`nomic-embed-text` was trained with a label in front of every text: `search_document: ` for passages and `search_query: ` for questions. LangChain's `OllamaEmbeddings` doesn't add them, so I subclassed it:
+
+```python
+class NomicEmbeddings(OllamaEmbeddings):
+    def embed_documents(self, texts):
+        return super().embed_documents(["search_document: " + t for t in texts])
+    def embed_query(self, text):
+        return super().embed_query("search_query: " + text)
+```
+
+The labels only change the vectors. The stored chunk text, which the LLM reads, stays clean.
+
+**Test, plain vs. prefixed** (top 3 chunks for each question):
+
+| Question | Plain | With prefixes |
+|---|---|---|
+| How do I add a page to the navigation? | Configure Pages and Navigation ×3 | Configure Pages and Navigation ×3 |
+| How do I set the copyright text in the footer? | `copyright`, `site_author`, Customizing Your Theme | `copyright`, `site_author`, Choosing your Theme > readthedocs |
+| How do I deploy my docs to GitHub Pages? | GitHub Pages, Organization and User Pages, **Custom Domains** | GitHub Pages, Organization and User Pages, **Project Pages** |
+
+Both versions put the correct chunk first every time. The prefixes improved the runner-up results in 1 of 3 questions and never made them worse, so I kept them, since this is also the documented way to use the model.
+
+---
+
+## Deliverable 4: Vector database and distance metric
+
+**Database: Chroma. Metric: cosine distance.**
+
+| Option | Decision |
+|---|---|
+| **Chroma** | Chosen. Runs in-process with no server, persists to disk (`chroma_db/`), and stores text and metadata next to the vectors. |
+| FAISS | Very fast, but stores only vectors; text and metadata would need separate storage |
+| pgvector | Needs a running PostgreSQL server, which is too much infrastructure for 106 chunks |
+
+**Why cosine:** `nomic-embed-text` compares texts by the angle between their vectors. Chroma's default is L2, so I set cosine explicitly:
+
+```python
+Chroma.from_documents(clean_chunks, embeddings, collection_name="mkdocs_user_guide",
+                      collection_metadata={"hnsw:space": "cosine"}, persist_directory="chroma_db")
+```
+
+The collection is deleted and rebuilt on every run, so re-running the notebook never stores chunks twice.
+
+**Check:** Chroma returned the same top 3 chunks as my by-hand cosine test, with distances 0.303 / 0.344 / 0.354. These equal exactly 1 − the test's similarities (0.697 / 0.656 / 0.646).
+
+---
+
+## Deliverable 5: Sample questions and retrieved context
+
+`retrieve(query, k=3)` returns the 3 closest chunks, each starting with `Source: <file>` and separated by `---`. The agent's search tool returns exactly this text. The full retrieved text for every question is in the notebook (section 6).
+
+| Question | Top 3 chunks (cosine distance) |
+|---|---|
+| How do I add a page to the navigation? | 0.255 Configure Pages and Navigation · 0.259 Configure Pages and Navigation · 0.290 Configure Pages and Navigation |
+| How do I set the copyright line in mkdocs.yml? | **0.186 Project information > copyright** · 0.235 Build directories > theme · 0.235 Localizing Your Theme > Usage |
+| How do I deploy my docs to GitHub Pages? | 0.122 GitHub Pages · 0.177 Organization and User Pages · 0.190 Project Pages |
+| How do I switch to the readthedocs theme? | 0.200 Choosing your Theme · 0.218 readthedocs · 0.229 readthedocs |
+| How do I add my own CSS file to the site? | 0.252 Customizing Your Theme > Using the docs_dir · 0.262 Customizing Your Theme · 0.277 Build directories > extra_css |
+| How do I make the build fail when there are warnings? | 0.276 Live Reloading > strict · 0.332 Documentation layout > validation · 0.375 readthedocs |
+| How do I connect MkDocs to a MySQL database? *(not in the docs, on purpose)* | 0.278 Deploying your docs > Other Providers · 0.286 Internal links · 0.287 site_url |
+
+The first result is correct for all 6 questions the docs can answer.
+
+### The header fix
+
+On the first run, the `copyright` question returned the wrong chunks. The `copyright` chunk is a single sentence, and it never mentions `mkdocs.yml`, the word the question used, so chunks full of YAML examples outranked it. Adding "(mkdocs.yml settings)" to the headers of configuration chunks fixed this:
+
+| | Rank of the `copyright` chunk (of 106) | Distance |
+|---|---|---|
+| Before | 12 | 0.294 |
+| After | **1** | **0.186** |
+
+### Questions outside the docs
+
+The MySQL distances (0.278–0.287) overlap with correct answers (navigation: 0.255–0.290). So a distance threshold cannot detect "not in the docs", and the LLM has to judge from the retrieved text. This shaped the agent's instructions.
+
+---
+
+## Deliverable 6: The agent
+
+![Agent graph](agent_graph.png)
+
+### Tools
+
+| Tool | What it does | Notes |
+|---|---|---|
+| `search_mkdocs_docs(query)` | Returns the top 3 chunks from Chroma | Docstring tells the model to always search before answering MkDocs questions |
+| `get_time(timezone)` | Returns the current date and time | Accepts IANA names (`Africa/Cairo`) or `local`. An invalid name returns a helpful message instead of crashing. |
+
+### Architecture: supervisor, executor, guardrail
+
+| Node | Type | Job |
+|---|---|---|
+| `supervisor` | LLM (no tools) | Classifies the question as `DOCS`, `TIME`, `BOTH` or `NONE`. An unclear reply defaults to `DOCS`. |
+| `executor` | LLM with tools | The ReAct agent: reason → call tools → observe → answer. Uses a system prompt with a numbered decision list. |
+| `tools` | `ToolNode` | Runs the requested tool calls; tool errors are sent back to the LLM instead of crashing |
+| `guardrail` | Plain Python | **Tool check:** compares the tools the plan requires with the tools that actually ran. If any are missing, it runs them itself (max 1 retry) and sends the results back to the executor. **Output check:** removes any `Source:` line naming a file the search never returned. |
+
+The design separates *doing* from *checking*. A small model sometimes skips a tool when it thinks it already knows the answer. Deciding which tools are needed is an easier, narrower task, and checking which tools ran needs no model at all.
+
+Short-term memory comes from LangGraph's `InMemorySaver` checkpointer, keyed by `thread_id`.
+
+---
+
+## Deliverable 7: Agent traces
+
+Each question runs in its own thread. Full traces, with tool results and complete answers, are in [`traces.md`](traces.md).
+
+| Type | Question | Plan | Tool calls (arguments) | Final answer |
+|---|---|---|---|---|
+| Docs only | How do I add a page to the navigation? | DOCS | `search_mkdocs_docs(query='add page to navigation')` | `nav:` YAML example · Source: writing-your-docs.md |
+| Time only | What's today's date? | TIME | `get_time(timezone='local')` | Today's date |
+| Both tools | Give me the copyright line for my mkdocs.yml with the current year. | BOTH | `get_time(timezone='local')`, `search_mkdocs_docs(query='copyright line in mkdocs.yml')` | `copyright:` line with the current year · Source: configuration.md |
+| No tool | Hi, what can you help me with? | NONE | none | Describes its MkDocs help and that it can tell the time |
+| Not in docs | How do I connect MkDocs to a MySQL database? | DOCS | `search_mkdocs_docs(query='How do I connect MkDocs to a MySQL database?')`, **run by the guardrail** | The user guide doesn't cover it |
+
+### Execution log (MySQL question)
+
+Node by node, from `run_with_log()` in the notebook:
+
+```
+Step 1: [supervisor]  plan = DOCS
+Step 2: [executor]    answer without searching            ← the model skipped the tool
+Step 3: [guardrail]   calls tool search_mkdocs_docs('How do I connect MkDocs to a MySQL database?')
+Step 4: [tools]       result from search_mkdocs_docs: 'Source: deploying-your-docs.md ...'
+Step 5: [executor]    answer from the results: "The MkDocs user guide does not cover ..."
+Step 6: [guardrail]   check passed
+```
+
+### How the agent was improved
+
+I tested five versions on the same five questions. Each version's traces are kept in the repo:
+
+| Version | File | Change | Docs | Time | Both | None | Not in docs |
+|---|---|---|---|---|---|---|---|
+| v1 | `traces_v1_first_prompt.md` | First system prompt | ✅ | ✅ | ❌ clock only | ✅ | ❌ no search |
+| v2 | `traces_v2_stronger_prompt.md` | Stronger "always search" rules | ✅ | ❌ refused | ✅ | ✅ | ❌ no search |
+| v3 | `traces_v3_decision_list.md` | Numbered decision-list prompt | ✅ | ✅ | ✅ | ✅ | ❌ no search |
+| v4 | `traces_v4_supervisor_reminder.md` | Supervisor + guardrail that *reminds* the executor | ✅ | ✅ | ✅ | ✅ | ❌ executor refused the reminder |
+| **v5** | **`traces.md`** | **Supervisor + guardrail that *runs* the missing tool** | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+**Lessons:**
+
+- Prompt changes alone moved the problem around. Fixing the both-tools case in v2 broke the time-only case.
+- A reminder (v4) is still only a request to the same model, and it argued back: *"I do not need to call `search_mkdocs_docs` because MkDocs does not support..."*
+- Enforcing the rule in code (v5) fixed it reliably. When the executor already behaves correctly, the guardrail doesn't step in: `retries 0` on the other four questions.
+
+---
+
+## Known limitations
+
+- **Source on "not covered" answers:** for the MySQL question, the answer cites `deploying-your-docs.md`. It's a real file from the search results, but that chunk is only the closest unrelated match.
+- **The guardrail enforces tool use, not answer quality.** It guarantees the search runs. It can't guarantee the 4B model reads the results perfectly.
+- **Small model:** the supervisor classified all test questions correctly. A larger model such as `qwen3:14b` would likely need fewer guardrail corrections, but it doesn't fit on a 4 GB GPU.
+- **Retrieval trade-off:** the "(mkdocs.yml settings)" header fixed the `copyright` question, but it pushed some third-place results to less relevant chunks (for example, the `strict` question's 3rd result).
