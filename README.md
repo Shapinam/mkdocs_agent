@@ -125,7 +125,7 @@ Chunks of 10,000+ characters are a problem for two reasons. A single vector woul
 1. **Skip `README.md` and `cli.md`.** `README.md` is only a list of links. `cli.md` contains only a `::: mkdocs-click` plugin directive, so it has no guide text.
 2. **Split at every heading from `#` to `####`.** In these docs, each `###` is one topic. For example, every setting in `configuration.md` (`site_name`, `copyright`, …) has its own `###`.
 3. **Ignore `#` lines inside code blocks.** The YAML examples contain comments like `# Query string example` that look like Markdown headings.
-4. **Prefix every chunk with its heading path**, e.g. `[Configuration (mkdocs.yml settings) > Project information > copyright]`. Some chunk bodies never name their own topic: the `copyright` section never says "copyright". Only its heading does.
+4. **Prefix every chunk with its heading path**, e.g. `[Configuration (mkdocs.yml settings) > Project information > copyright]`. Some chunk bodies are too short to carry their own context: the `copyright` section is one sentence and never says which file it belongs to (`mkdocs.yml`). The heading path adds that context.
 5. **Split sections longer than 1,500 characters at blank lines, never inside a code block.** This keeps one idea per chunk. Three retrieved chunks (about 1,100 tokens) fit easily in the 8,192-token context window.
 6. **Drop pieces under 80 characters.** These are page subtitles like "A detailed guide."
 
@@ -387,6 +387,8 @@ The 10 PNG screenshots are indexed. `plugin-events.svg` is skipped, because CLIP
 
 I tested 9 questions: 6 that have a matching screenshot, and 3 text-only questions (copyright, build warnings, MySQL) that should get **no** image. Queries are written caption-style (`a screenshot of: <question>`). This alone raised image-only accuracy from 3/6 to 4/6, because CLIP was trained on captions, not questions.
 
+Results with the original captions (before the "MkDocs" fix below):
+
 | Stored vector | Correct | Lowest correct score | Highest no-image score | Threshold possible? |
 |---|---|---|---|---|
 | Image only | 4/6 | 0.282 | 0.318 | No: the ranges overlap |
@@ -397,7 +399,24 @@ I tested 9 questions: 6 that have a matching screenshot, and 3 text-only questio
 
 **Fused** stores each screenshot as the normalized sum of its image vector and its caption vector, so a match must both *look* right and be *described* right. I chose it over caption-only because it still uses the picture itself, which is the point of a multimodal embedding, and it has the larger gap.
 
-**Threshold: 0.725**, halfway between the highest no-image score (0.710) and the lowest correct match (0.744). With it, all 9 test questions are correct: 6 get the right screenshot and 3 get none.
+**Threshold: 0.725**, halfway between the highest no-image score and the lowest correct match (first 0.710 and 0.744; after the fix below, 0.703 and 0.747).
+
+### A fix found in the app: the word "MkDocs" biased the match
+
+In the Streamlit app, "What does the MkDocs search box look like?" got `initial-layout.png` instead of `search.png`. The reason: some captions contain "MkDocs" ("The initial MkDocs layout", "MkDocs theme in dark mode"), so any question with "MkDocs" in it was pulled toward those screenshots. Every screenshot shows MkDocs, so the word says nothing about *which* one fits.
+
+**Fix:** the word "MkDocs" is removed from the image-search question **and** from the captions before embedding (`mkdocs.yml` is kept). Removing it from only one side made it worse: the dark-mode question lost its match, because its caption still had the word and the question didn't.
+
+Final test (9 questions + the 2 app questions with "MkDocs"):
+
+| Question | Result |
+|---|---|
+| 5 questions with a matching screenshot (dark mode, readthedocs, Python PATH, search box, site name) | ✅ right screenshot |
+| What does the MkDocs search box look like? · Where is the menu to switch between light and dark mode in MkDocs? | ✅ right screenshot |
+| 3 text-only questions (copyright, build warnings, MySQL) | ✅ no image |
+| Where is the menu to switch between light and dark mode? | ❌ `mkdocs_theme_dark_mode.png` (0.744) instead of `color_mode_toggle_menu.png` (0.747 when "in MkDocs" is added) |
+
+So 10/11. I stopped tuning here: a clearer caption for the toggle menu ("…with Light, Dark and Auto options") made it worse (2 misses), and changing captions until my own test questions pass would just be overfitting to them.
 
 ### Connection to the agent
 
@@ -417,12 +436,13 @@ The chat model only reads text, so it gets the path and caption, not the picture
 | How do I add Python to PATH when installing MkDocs on Windows? | `win-py-install.png` | Installation steps · Source: installation.md · screenshot line added by code |
 | How do I set the copyright line in mkdocs.yml? | none | `copyright:` example · Source: configuration.md |
 
-**A fix found during this test:** the supervisor first rejected the Python-PATH question as off-topic. I made the DOCS category say "including installing or setting up MkDocs", and added a code rule: a message that mentions "mkdocs" is never rejected.
+**A fix found during this test:** the supervisor first rejected the Python-PATH question as off-topic. I made the DOCS category say "including installing or setting up MkDocs", and added a code rule: a message that mentions "mkdocs" is never rejected. Later, "What does the search box look like?" (no "MkDocs") was also rejected, so the DOCS rule now says that questions about site features such as themes, pages, navigation, search or deploying count as DOCS even without the word "MkDocs", and REJECT is only for clearly unrelated topics (geography, sports, cooking).
 
 ### Bonus 1 limitations
 
-- **The threshold is based on 9 questions, and the gap is small (0.034).** New questions could land on the wrong side.
-- **Image search only runs for questions the supervisor sends to DOCS or BOTH.** A question that doesn't mention MkDocs could be rejected first.
+- **The threshold is based on 11 questions, and the gap is small (0.044).** New questions could land on the wrong side.
+- **Similar screenshots can swap.** The dark-theme page and the dark-mode toggle menu score almost the same for light/dark questions (0.744 vs 0.747), so the wrong one can win.
+- **Image search only runs for questions the supervisor sends to DOCS or BOTH.** The DOCS rule covers site features (themes, pages, navigation, search, deploying) even without the word "MkDocs", but an unusual question could still be rejected first.
 - **The model never sees the image**, only its path and caption.
 
 ---

@@ -7,41 +7,29 @@
 
 **Final answer:**
 
-To add a page to the navigation in MkDocs, you need to define it in the `nav` section of your `mkdocs.yml` file. Here's how:
+To add a page to the navigation in MkDocs, you need to configure the `nav` section in your `mkdocs.yml` file. Here's how:
 
-1. **Basic Setup**: List the page file names under the `nav` key. The file names must be relative to the `docs_dir` (default is `docs`).
+1. Define the navigation structure using a YAML list. Each entry consists of a title (optional) followed by the file path (relative to the `docs_dir`).
 
-   Example:
-   ```yaml
-   nav:
-     - index.md
-     - about.md
-   ```
+2. Example configuration:
+```yaml
+nav:
+  - Home: index.md
+  - User Guide:
+    - Writing your docs: writing-your-docs.md
+    - Styling your docs: styling-your-docs.md
+  - About:
+    - License: license.md
+    - Release Notes: release-notes.md
+```
 
-2. **Custom Titles**: To set a custom title for a page, add the title before the file name.
+- Top-level items (like "Home", "User Guide", "About") are directly linked in the navigation.
+- Sub-sections (like "Writing your docs" under "User Guide") are nested under their parent section.
+- Titles override the file name if defined in the `nav` list.
 
-   Example:
-   ```yaml
-   nav:
-     - Home: index.md
-     - About: about.md
-   ```
+If no title is specified, the title is inferred from the file name or the content of the Markdown file.
 
-3. **Nested Sections**: Group related pages under a section title to create sub-sections.
-
-   Example:
-   ```yaml
-   nav:
-     - Home: index.md
-     - User Guide:
-       - Writing your docs: writing-your-docs.md
-       - Styling your docs: styling-your-docs.md
-     - About:
-       - License: license.md
-       - Release Notes: release-notes.md
-   ```
-
-Note: Sections can contain only other pages or sub-sections. They cannot have a page assigned directly. The navigation will be sorted alphanumerically by file name unless manually defined.
+Note: Sections can only contain child pages or sub-sections; they cannot have a page assigned directly. The navigation structure must be relative to the `docs_dir` (default is `docs`).
 
 Source: writing-your-docs.md
 
@@ -52,7 +40,7 @@ Source: writing-your-docs.md
 
 **Final answer:**
 
-It is Monday 14 December 2026, 06:17:34 (UTC+0200).
+It is Monday 14 December 2026, 22:13:26 (UTC+0200).
 
 ## Both tools: Give me the copyright line for my mkdocs.yml with the current year.
 
@@ -62,10 +50,10 @@ It is Monday 14 December 2026, 06:17:34 (UTC+0200).
 
 **Final answer:**
 
-The copyright line in `mkdocs.yml` can be set using the `copyright` key. To include the current year, use the following format:
+The copyright line in `mkdocs.yml` can be set using the `copyright` key. To include the current year, use the following configuration:
 
 ```yaml
-copyright: '© 2026 Your Name or Organization'
+copyright: "© 2026 Your Name or Organization"
 ```
 
 Replace "Your Name or Organization" with your actual name or organization.
@@ -88,7 +76,7 @@ Hi! I can help you with questions about MkDocs, such as how to configure it, cre
 
 **Final answer:**
 
-The MkDocs user guide does not cover connecting MkDocs to a MySQL database. MkDocs is a static site generator and does not have built-in functionality to connect to or interact with a MySQL database. It generates static HTML files from Markdown content and does not support database integration.
+MkDocs does not support connecting to a MySQL database. It is a static site generator and does not have built-in functionality to interact with databases like MySQL. The provided documentation does not cover database connectivity for MkDocs.
 
 Source: deploying-your-docs.md
 

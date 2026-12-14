@@ -42,7 +42,8 @@ IMAGE_COLLECTION = "mkdocs_images"
 SKIP_FILES = {"README.md", "cli.md"}         # no real guide text
 MAX_CHARS = 1500                             # chunk size limit
 MIN_CHARS = 80                               # drop near-empty pieces
-IMAGE_THRESHOLD = 0.725                      # fused CLIP score needed to attach a screenshot
+IMAGE_THRESHOLD = 0.725                      # fused CLIP score needed: between 0.703 (no-image) and 0.747 (correct)
+MKDOCS_WORD = re.compile(r"\bmkdocs\b(?!\.yml)", re.IGNORECASE)   # removed from image-search questions
 
 
 # ================================================================ 1. Chunking (deliverable 1)
@@ -241,7 +242,8 @@ def build_image_collection(client, clip):
         client.delete_collection(IMAGE_COLLECTION)
     images = load_image_captions()
     image_vecs = clip.images([Image.open(IMG_DIR / img["file"]).convert("RGB") for img in images])
-    caption_vecs = clip.texts([f"a screenshot of {img['caption']}" for img in images])
+    clean = [" ".join(MKDOCS_WORD.sub("", img["caption"]).split()) for img in images]   # no "MkDocs" on either side
+    caption_vecs = clip.texts([f"a screenshot of {c}" for c in clean])
     fused = image_vecs + caption_vecs                                   # image + caption, fused
     fused /= np.linalg.norm(fused, axis=1, keepdims=True)
     store = client.create_collection(IMAGE_COLLECTION, metadata={"hnsw:space": "cosine"})
@@ -293,11 +295,11 @@ Rules:
 - If the results include a "Related screenshot" line, mention that screenshot's path in your answer."""
 
 PLAN_PROMPT = """Classify the user's message. Reply with exactly one word:
-DOCS - it asks about MkDocs, mkdocs.yml or documentation sites, including installing or setting up MkDocs (even if MkDocs may not support it)
+DOCS - it asks about MkDocs, mkdocs.yml or documentation sites, including installing or setting up MkDocs (even if MkDocs may not support it). Questions about site features such as themes, pages, navigation, search or deploying count as DOCS, even if they don't say "MkDocs".
 TIME - it asks only for the current date, year or time
 BOTH - it needs the MkDocs docs AND the current date, year or time
 GREETING - a greeting, thanks, or a question about what you can do
-REJECT - anything else (not about MkDocs and not about the date or time)
+REJECT - clearly unrelated to MkDocs and documentation sites (for example geography, sports or cooking), and not about the date or time
 
 Message: {question}"""
 
@@ -362,6 +364,7 @@ def build_agent(rebuild_index=False):
         return "\n\n---\n\n".join(f"Source: {d.metadata['source']}\n{d.page_content}" for d in docs)
 
     def best_image(query):
+        query = MKDOCS_WORD.sub("", query)    # every screenshot shows MkDocs: the word only biases the match
         q_vec = clip.texts([f"a screenshot of: {query}"])[0]
         res = image_store.query(query_embeddings=[q_vec.tolist()], n_results=1)
         score = 1 - res["distances"][0][0]
