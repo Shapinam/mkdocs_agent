@@ -25,6 +25,7 @@ On top of the usual tool-calling loop, I added a **supervisor** that routes ever
 - [Deliverable 7: Agent traces](#deliverable-7-agent-traces)
 - [Known limitations](#known-limitations)
 - [Bonus 1: Multimodal search with CLIP](#bonus-1-multimodal-search-with-clip)
+- [Bonus 2: Streamlit app](#bonus-2-streamlit-app)
 
 ---
 
@@ -33,6 +34,9 @@ On top of the usual tool-calling loop, I added a **supervisor** that routes ever
 ```
 mkdocs-agent/
 ├── mkdocs_agent.ipynb                  # all code: setup → chunking → cleaning → embeddings → Chroma → agent → traces → bonus 1 (CLIP)
+├── agent.py                            # the final agent as a Python module (used by the app)
+├── app.py                              # Streamlit chat app (bonus 2)
+├── app_screenshot.png                  # the running app
 ├── agent_graph.png                     # the agent's graph (drawn by LangGraph)
 ├── traces.md                           # final agent traces (supervisor routing)
 ├── traces_v1_first_prompt.md           # earlier versions, kept to show how the agent was improved
@@ -345,6 +349,7 @@ v6 also adds a sixth test case, an off-topic question, which is rejected.
 - **The supervisor is the single point of decision.** If it misclassifies an MkDocs question as REJECT or GREETING, nothing catches it. To reduce the risk, an unclear reply defaults to DOCS, and the DOCS rule includes "even if MkDocs may not support it". It classified all six test questions correctly.
 - **The search query is the full question** for the first search, because code makes the call. The executor can search again with a shorter query if needed.
 - **"Not covered" answers can use the model's own knowledge.** For the MySQL question, the search ran, but the answer says "MkDocs does not support…" rather than strictly "the user guide doesn't cover it".
+- **Invented facts on tool-free paths:** the greeting reply once stated a made-up date, because it has no clock. The greeting prompt now forbids stating any date or time.
 - **Small model:** a larger model such as `qwen3:14b` would likely follow the answer rules more closely, but it doesn't fit on a 4 GB GPU.
 - **Retrieval trade-off:** the "(mkdocs.yml settings)" header fixed the `copyright` question, but it pushed some third-place results to less relevant chunks (for example, the `strict` question's 3rd result).
 
@@ -419,4 +424,40 @@ The chat model only reads text, so it gets the path and caption, not the picture
 - **The threshold is based on 9 questions, and the gap is small (0.034).** New questions could land on the wrong side.
 - **Image search only runs for questions the supervisor sends to DOCS or BOTH.** A question that doesn't mention MkDocs could be rejected first.
 - **The model never sees the image**, only its path and caption.
+
+---
+
+## Bonus 2: Streamlit app
+
+A running chat application for the agent.
+
+![The Streamlit app](app_screenshot.png)
+
+### Files
+
+| File | Contents |
+|---|---|
+| `agent.py` | The final agent as a normal Python module, with the same logic as the notebook: chunking, cleaning, nomic embeddings, Chroma, CLIP screenshot search, both tools, and the supervisor and executor graph. `build_agent()` loads everything and returns an agent with one method, `ask(question, thread_id)`, which returns the answer, the supervisor's decision, the tool calls and any screenshot. |
+| `app.py` | Only the user interface. It calls `agent.ask()` and shows the result. |
+
+An app can't import code from a notebook, so the finished code lives in `agent.py`. The notebook remains the step-by-step development record.
+
+`build_agent()` reuses the collections in `chroma_db/` if they exist. On a fresh clone, it builds them itself: about 1 minute for the 106 text chunks and 10 screenshots.
+
+### Run
+
+```bash
+pip install -r requirements.txt
+python agent.py          # quick command-line test: 3 questions with plan, tools, screenshot and answer
+streamlit run app.py     # opens http://localhost:8501
+```
+
+Ollama must be running with both models pulled (see [Setup](#setup)).
+
+### Features
+
+- **Chat with memory:** each browser session is its own conversation (`thread_id`), so follow-up questions work. "New conversation" in the sidebar starts a fresh one.
+- **Screenshots:** when the CLIP search finds a matching screenshot, the app displays the image itself under the answer.
+- **"How the agent answered" panel:** under every answer, it shows the supervisor's decision and every tool call with its arguments and who made it (supervisor or executor), a live version of the deliverable 7 traces.
+- **Loads once:** `@st.cache_resource` loads the models and database a single time, not on every message. Streamlit re-runs `app.py` on every interaction.
 

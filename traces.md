@@ -7,34 +7,41 @@
 
 **Final answer:**
 
-To add a page to the navigation in MkDocs, you need to configure the `nav` section in your `mkdocs.yml` file. Here's how:
+To add a page to the navigation in MkDocs, you need to define it in the `nav` section of your `mkdocs.yml` file. Here's how:
 
-1. Define the navigation structure using a list of entries. Each entry consists of a title (optional) followed by a file path (relative to the `docs_dir`).
+1. **Basic Setup**: List the page file names under the `nav` key. The file names must be relative to the `docs_dir` (default is `docs`).
 
-2. Example configuration:
-```yaml
-nav:
-  - Home: index.md
-  - User Guide:
-    - Writing your docs: writing-your-docs.md
-    - Styling your docs: styling-your-docs.md
-  - About:
-    - License: license.md
-    - Release Notes: release-notes.md
-```
+   Example:
+   ```yaml
+   nav:
+     - index.md
+     - about.md
+   ```
 
-- The top-level items (e.g., "Home", "User Guide", "About") appear in the global navigation menu.
-- Sub-sections can contain multiple pages, and you can nest sections as needed.
-- If a title is defined in the navigation, it overrides any title defined in the Markdown file itself.
+2. **Custom Titles**: To set a custom title for a page, add the title before the file name.
 
-3. Paths must be relative to the `docs_dir` (default is `docs`). For example, if your files are in `docs/index.md`, the path should be `index.md`.
+   Example:
+   ```yaml
+   nav:
+     - Home: index.md
+     - About: about.md
+   ```
 
-4. To override the title of a page, specify it before the file path:
-```yaml
-- Home: index.md
-```
+3. **Nested Sections**: Group related pages under a section title to create sub-sections.
 
-This ensures the page is included in the navigation and properly labeled.
+   Example:
+   ```yaml
+   nav:
+     - Home: index.md
+     - User Guide:
+       - Writing your docs: writing-your-docs.md
+       - Styling your docs: styling-your-docs.md
+     - About:
+       - License: license.md
+       - Release Notes: release-notes.md
+   ```
+
+Note: Sections can contain only other pages or sub-sections. They cannot have a page assigned directly. The navigation will be sorted alphanumerically by file name unless manually defined.
 
 Source: writing-your-docs.md
 
@@ -45,7 +52,7 @@ Source: writing-your-docs.md
 
 **Final answer:**
 
-It is Monday 14 December 2026, 05:35:55 (UTC+0200).
+It is Monday 14 December 2026, 06:17:34 (UTC+0200).
 
 ## Both tools: Give me the copyright line for my mkdocs.yml with the current year.
 
@@ -72,17 +79,7 @@ Source: configuration.md
 
 **Final answer:**
 
-Hello! 😊  
-I can help you with questions about MkDocs, such as:  
-- How to install or configure MkDocs  
-- Creating or customizing documentation sites  
-- Using themes, plugins, or customizing the site  
-- Troubleshooting common issues  
-- Writing or formatting content for your docs  
-
-I also know the current date and time.  
-
-What would you like to know? 📚✨
+Hi! I can help you with questions about MkDocs, such as how to configure it, create documentation, customize themes, or troubleshoot common issues. Just let me know what you need!
 
 ## Not in docs: How do I connect MkDocs to a MySQL database?
 

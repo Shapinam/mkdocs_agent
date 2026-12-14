@@ -9,3 +9,4 @@ ipykernel
 transformers
 torch
 pillow
+streamlit
