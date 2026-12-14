@@ -7,7 +7,7 @@ The agent has two tools:
 - `search_mkdocs_docs(query)`: RAG over the MkDocs user guides (`docs/user-guide/*.md`)
 - `get_time(timezone)`: the current date and time
 
-On top of the usual tool-calling loop, I added a **supervisor + guardrail** layer. It makes sure the agent really uses the tools each question needs, instead of answering from the model's memory.
+On top of the usual tool-calling loop, I added a **supervisor** that routes every question. For any MkDocs question, the docs search always runs before the answering agent starts, so the agent can never answer from the model's memory alone.
 
 ---
 
@@ -33,11 +33,12 @@ On top of the usual tool-calling loop, I added a **supervisor + guardrail** laye
 mkdocs-agent/
 ├── mkdocs_agent.ipynb                  # all code: setup → chunking → cleaning → embeddings → Chroma → agent → traces
 ├── agent_graph.png                     # the agent's graph (drawn by LangGraph)
-├── traces.md                           # final agent traces (supervisor + executor + guardrail)
+├── traces.md                           # final agent traces (supervisor routing)
 ├── traces_v1_first_prompt.md           # earlier versions, kept to show how the agent was improved
 ├── traces_v2_stronger_prompt.md
 ├── traces_v3_decision_list.md
 ├── traces_v4_supervisor_reminder.md
+├── traces_v5_supervisor_guardrail.md
 ├── requirements.txt
 ├── .gitignore                          # excludes .venv/, mkdocs/, chroma_db/
 └── README.md
@@ -57,7 +58,7 @@ ollama pull qwen3:4b-instruct     # chat model
 ollama pull nomic-embed-text      # embedding model
 
 # 2. Project
-git clone https://github.com/Shapinam/mkdocs_agent.git mkdocs-agent
+git clone <this-repo-url> mkdocs-agent
 cd mkdocs-agent
 git clone --depth 1 https://github.com/mkdocs/mkdocs.git    # the knowledge base
 
@@ -84,10 +85,11 @@ I used the instruct model rather than the thinking model (`qwen3:4b`) because ev
 ## How it works
 
 ```
-Question → Supervisor (plans which tools are needed)
-        → Executor (LLM + tools loop)
-        → Guardrail (code checks the plan was followed; runs any skipped tool)
-        → Answer
+Question → Supervisor (classifies it)
+   ├─ REJECT    → polite rejection
+   ├─ GREETING  → short direct reply
+   ├─ TIME      → runs get_time, answers directly
+   └─ DOCS/BOTH → runs search_mkdocs_docs (+ get_time) → Executor answers from the results
 ```
 
 The RAG pipeline behind `search_mkdocs_docs`:
@@ -261,16 +263,15 @@ The MySQL distances (0.278–0.287) overlap with correct answers (navigation: 0.
 | `search_mkdocs_docs(query)` | Returns the top 3 chunks from Chroma | Docstring tells the model to always search before answering MkDocs questions |
 | `get_time(timezone)` | Returns the current date and time | Accepts IANA names (`Africa/Cairo`) or `local`. An invalid name returns a helpful message instead of crashing. |
 
-### Architecture: supervisor, executor, guardrail
+### Architecture: supervisor routing
 
 | Node | Type | Job |
 |---|---|---|
-| `supervisor` | LLM (no tools) | Classifies the question as `DOCS`, `TIME`, `BOTH` or `NONE`. An unclear reply defaults to `DOCS`. |
-| `executor` | LLM with tools | The ReAct agent: reason → call tools → observe → answer. Uses a system prompt with a numbered decision list. |
+| `supervisor` | LLM call + plain Python | Classifies the message as `DOCS`, `TIME`, `BOTH`, `GREETING` or `REJECT` (an unclear reply defaults to `DOCS`), then handles it:<br>• **REJECT:** returns a fixed polite rejection<br>• **GREETING:** writes a short reply about what it can help with<br>• **TIME:** runs `get_time` in code and answers directly<br>• **DOCS / BOTH:** writes the `search_mkdocs_docs` call (plus `get_time` for BOTH) and sends it to `tools` |
 | `tools` | `ToolNode` | Runs the requested tool calls; tool errors are sent back to the LLM instead of crashing |
-| `guardrail` | Plain Python | **Tool check:** compares the tools the plan requires with the tools that actually ran. If any are missing, it runs them itself (max 1 retry) and sends the results back to the executor. **Output check:** removes any `Source:` line naming a file the search never returned. |
+| `executor` | LLM with tools | Answers from the search results that are already in the conversation. It may search again with a shorter query if the first results look unrelated. |
 
-The design separates *doing* from *checking*. A small model sometimes skips a tool when it thinks it already knows the answer. Deciding which tools are needed is an easier, narrower task, and checking which tools ran needs no model at all.
+**Why this design:** a small model sometimes skips the search when it thinks it already knows the answer. Here, the executor never decides *whether* to search: for every MkDocs question, the search has already run before the executor starts. A tool call is just data (`{"name", "args", "id"}`), so the supervisor's code writes it in the same format the LLM would, and the `ToolNode` runs it.
 
 Short-term memory comes from LangGraph's `InMemorySaver` checkpointer, keyed by `thread_id`.
 
@@ -280,30 +281,44 @@ Short-term memory comes from LangGraph's `InMemorySaver` checkpointer, keyed by 
 
 Each question runs in its own thread. Full traces, with tool results and complete answers, are in [`traces.md`](traces.md).
 
-| Type | Question | Plan | Tool calls (arguments) | Final answer |
+| Type | Question | Supervisor decision | Tool calls (arguments) | Final answer |
 |---|---|---|---|---|
-| Docs only | How do I add a page to the navigation? | DOCS | `search_mkdocs_docs(query='add page to navigation')` | `nav:` YAML example · Source: writing-your-docs.md |
-| Time only | What's today's date? | TIME | `get_time(timezone='local')` | Today's date |
-| Both tools | Give me the copyright line for my mkdocs.yml with the current year. | BOTH | `get_time(timezone='local')`, `search_mkdocs_docs(query='copyright line in mkdocs.yml')` | `copyright:` line with the current year · Source: configuration.md |
-| No tool | Hi, what can you help me with? | NONE | none | Describes its MkDocs help and that it can tell the time |
-| Not in docs | How do I connect MkDocs to a MySQL database? | DOCS | `search_mkdocs_docs(query='How do I connect MkDocs to a MySQL database?')`, **run by the guardrail** | The user guide doesn't cover it |
+| Docs only | How do I add a page to the navigation? | DOCS | `search_mkdocs_docs(query='How do I add a page to the navigation?')` | Explains the `nav` section of `mkdocs.yml`, with an example |
+| Time only | What's today's date? | TIME | `get_time(timezone='local')` | "It is Monday 14 December 2026, …" |
+| Both tools | Give me the copyright line for my mkdocs.yml with the current year. | BOTH | `search_mkdocs_docs(query='Give me the copyright line…')`, `get_time(timezone='local')` | Explains the `copyright` key, using the current year |
+| No tool | Hi, what can you help me with? | GREETING | none | Lists what it can help with |
+| Not in docs | How do I connect MkDocs to a MySQL database? | DOCS | `search_mkdocs_docs(query='How do I connect MkDocs to a MySQL database?')` | MkDocs is a static site generator and doesn't connect to databases |
+| Off-topic | What's the capital of France? | REJECT | none | "Sorry, I can only help with questions about MkDocs … and with the current date and time." |
 
-### Execution log (MySQL question)
+For DOCS and BOTH, the search query is the full question, because the supervisor's code makes the call.
+
+### Execution log
 
 Node by node, from `run_with_log()` in the notebook:
 
 ```
+===== Both tools: Give me the copyright line for my mkdocs.yml with the current year.
+Step 1: [supervisor]  plan = BOTH
+                      calls tool search_mkdocs_docs({'query': 'Give me the copyright line for my mkdocs.yml with the current year.'})
+                      calls tool get_time({'timezone': 'local'})
+Step 2: [tools]       result from search_mkdocs_docs: 'Source: configuration.md [Configuration (mkdocs.yml settings) > Project informat...'
+                      result from get_time: 'Monday 14 December 2026, 03:59:31 (UTC+0200)'
+Step 3: [executor]    answer: 'The copyright line in `mkdocs.yml` can be set under the `copyright` key ...'
+
+===== Not in docs: How do I connect MkDocs to a MySQL database?
 Step 1: [supervisor]  plan = DOCS
-Step 2: [executor]    answer without searching            ← the model skipped the tool
-Step 3: [guardrail]   calls tool search_mkdocs_docs('How do I connect MkDocs to a MySQL database?')
-Step 4: [tools]       result from search_mkdocs_docs: 'Source: deploying-your-docs.md ...'
-Step 5: [executor]    answer from the results: "The MkDocs user guide does not cover ..."
-Step 6: [guardrail]   check passed
+                      calls tool search_mkdocs_docs({'query': 'How do I connect MkDocs to a MySQL database?'})
+Step 2: [tools]       result from search_mkdocs_docs: 'Source: deploying-your-docs.md [Deploying your docs > Other Providers] ...'
+Step 3: [executor]    answer: 'MkDocs does not support connecting to a MySQL database. It is a static site generator ...'
+
+===== Off-topic: What's the capital of France?
+Step 1: [supervisor]  plan = REJECT
+                      answer: 'Sorry, I can only help with questions about MkDocs ...'
 ```
 
 ### How the agent was improved
 
-I tested five versions on the same five questions. Each version's traces are kept in the repo:
+I tested six versions. Each version's traces are kept in the repo:
 
 | Version | File | Change | Docs | Time | Both | None | Not in docs |
 |---|---|---|---|---|---|---|---|
@@ -311,19 +326,23 @@ I tested five versions on the same five questions. Each version's traces are kep
 | v2 | `traces_v2_stronger_prompt.md` | Stronger "always search" rules | ✅ | ❌ refused | ✅ | ✅ | ❌ no search |
 | v3 | `traces_v3_decision_list.md` | Numbered decision-list prompt | ✅ | ✅ | ✅ | ✅ | ❌ no search |
 | v4 | `traces_v4_supervisor_reminder.md` | Supervisor + guardrail that *reminds* the executor | ✅ | ✅ | ✅ | ✅ | ❌ executor refused the reminder |
-| **v5** | **`traces.md`** | **Supervisor + guardrail that *runs* the missing tool** | ✅ | ✅ | ✅ | ✅ | ✅ |
+| v5 | `traces_v5_supervisor_guardrail.md` | Supervisor + guardrail that *runs* the skipped tool afterwards | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **v6** | **`traces.md`** | **Supervisor routes; the search runs *before* the executor; no guardrail needed** | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+v6 also adds a sixth test case, an off-topic question, which is rejected.
 
 **Lessons:**
 
 - Prompt changes alone moved the problem around. Fixing the both-tools case in v2 broke the time-only case.
 - A reminder (v4) is still only a request to the same model, and it argued back: *"I do not need to call `search_mkdocs_docs` because MkDocs does not support..."*
-- Enforcing the rule in code (v5) fixed it reliably. When the executor already behaves correctly, the guardrail doesn't step in: `retries 0` on the other four questions.
+- Enforcing the rule in code fixed it. v5 corrected the executor after it skipped the search; v6 removes the choice entirely by running the search before the executor starts, which made the separate guardrail unnecessary.
 
 ---
 
 ## Known limitations
 
-- **Source on "not covered" answers:** for the MySQL question, the answer cites `deploying-your-docs.md`. It's a real file from the search results, but that chunk is only the closest unrelated match.
-- **The guardrail enforces tool use, not answer quality.** It guarantees the search runs. It can't guarantee the 4B model reads the results perfectly.
-- **Small model:** the supervisor classified all test questions correctly. A larger model such as `qwen3:14b` would likely need fewer guardrail corrections, but it doesn't fit on a 4 GB GPU.
+- **The supervisor is the single point of decision.** If it misclassifies an MkDocs question as REJECT or GREETING, nothing catches it. To reduce the risk, an unclear reply defaults to DOCS, and the DOCS rule includes "even if MkDocs may not support it". It classified all six test questions correctly.
+- **The search query is the full question** for the first search, because code makes the call. The executor can search again with a shorter query if needed.
+- **"Not covered" answers can use the model's own knowledge.** For the MySQL question, the search ran, but the answer says "MkDocs does not support…" rather than strictly "the user guide doesn't cover it".
+- **Small model:** a larger model such as `qwen3:14b` would likely follow the answer rules more closely, but it doesn't fit on a 4 GB GPU.
 - **Retrieval trade-off:** the "(mkdocs.yml settings)" header fixed the `copyright` question, but it pushed some third-place results to less relevant chunks (for example, the `strict` question's 3rd result).
